@@ -1,22 +1,9 @@
 import chess
 import chess.svg
-
-board = chess.Board()
-def save_board(board, name=""):
-    name = name + '-'
-    with open(name+"board.svg", 'a') as f:
-        f.write(chess.svg.board(board, size=400))
-
-board.push_san("e4")
-board.push_san("e5")
-board.push_san("Qh5")
-board.push_san("Nc6")
-board.push_san("Bc4")
-board.push_san("Nf6")
-board.push_san("Qxf7")
-
-print(board)
-save_board(board, "scholars")
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+from pathlib import Path
 
 PIECE_DICT = {
     'p' : -1,
@@ -55,3 +42,52 @@ def fen_to_vector(fen: str) -> list[int]:
         -1 if position.ep_square is None else chess.square_mirror(position.ep_square),
     ])
     return vector
+
+class MLP(nn.Module):
+    def __init__(self, out1, out2, out3):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Linear(70, out1), nn.BatchNorm1d(out1), nn.Tanh(), 
+            nn.Linear(out1, out2), nn.BatchNorm1d(out2), nn.Tanh(), 
+            nn.Linear(out2, out3), nn.BatchNorm1d(out3), nn.Tanh(), 
+            nn.Linear(out3, 1)
+        )
+
+    def forward(self, x):
+        return self.layers(x)
+
+if __name__ == "__main__":
+    mlp = MLP(256, 512, 256)
+
+    print("start")
+
+    path = Path("2014_training_data.bin")
+    rows = path.stat().st_size // 71
+    data = torch.from_file(str(path), size=rows * 71, dtype=torch.int8)
+    train_loader = DataLoader(data.reshape(rows, 71), batch_size=1024, shuffle=True, drop_last=True)
+
+    loss_func = nn.MSELoss()
+    optimiser = torch.optim.Adam(mlp.parameters(), lr=1e-4)
+
+    batch_loss = 0.0
+    for epoch in range(1):
+        for i, batch in enumerate(train_loader, 0):
+            batch = batch.float()
+            labels, inputs = batch[:, :1], batch[:, 1:]
+            optimiser.zero_grad() # really important to remember this!
+
+            outputs = mlp(inputs)
+
+            loss = loss_func(outputs, labels)
+            loss.backward() #backprop :D
+            optimiser.step()
+
+            batch_loss += loss.item()
+
+            if i % 100 == 0:
+                print(f"Epoch: {epoch}\nBatch: {i}\nLoss: {batch_loss/100}")
+                batch_loss = 0.0
+
+    print("done training!")
+
+    torch.save(mlp, "/home/moth/chess_neural_net/pretrained_chess.pt")
